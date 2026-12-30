@@ -7,7 +7,9 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": [
+      "/api/*"
+    ]
   },
   "vars": {
     "OPENROUTER_SITE_URL": "https://playrotations.com"
@@ -15,5 +17,11 @@
   "observability": {
     "enabled": true,
     "head_sampling_rate": 1
-  }
+  },
+  "routes": [
+    {
+      "pattern": "playrotations.com",
+      "custom_domain": true
+    }
+  ]
 }
