@@ -1222,6 +1222,7 @@ async function generateJsonWithOpenRouter(
         },
       ],
       response_format: { type: "json_object" },
+      reasoning: { enabled: false },
       temperature,
     }),
     signal,
