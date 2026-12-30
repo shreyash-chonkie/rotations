@@ -1,48 +1,31 @@
-import express from "express";
-import { existsSync, readFileSync } from "node:fs";
+// Pure level generation & validation engine for Cloudflare Workers
 
-loadDotEnv();
+const DEFAULT_OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+const DEFAULT_OPENROUTER_MODEL = "nvidia/nemotron-3-nano-30b-a3b:free";
+const DEFAULT_OPENROUTER_PROVIDER_SORT = "throughput";
+const OPENROUTER_MODEL_NAME = "NVIDIA Nemotron 3 Nano";
+const LEVEL_BUFFER_TARGET_SIZE = 3;
+const MAX_REMEMBERED_FINGERPRINTS = 80;
 
-const app = express();
-const port = Number(process.env.PORT ?? 5174);
-const openRouterUrl =
-  process.env.OPENROUTER_URL ?? "https://openrouter.ai/api/v1/chat/completions";
-const openRouterModel =
-  process.env.OPENROUTER_MODEL ?? "nvidia/nemotron-3-nano-30b-a3b:free";
-const openRouterProviderSort =
-  process.env.OPENROUTER_PROVIDER_SORT ?? "throughput";
-const openRouterApiKey = process.env.OPENROUTER_API_KEY;
-const levelBufferTargetSize = 3;
 const levelBuffers = new Map();
 const servedLevelFingerprints = new Set();
-const maxRememberedLevelFingerprints = 80;
-const openRouterModelName = "NVIDIA Nemotron 3 Nano";
-let levelBufferStarted = false;
 
-app.use(express.json({ limit: "1mb" }));
+let runtimeEnv = {};
 
-function loadDotEnv() {
-  if (!existsSync(".env")) {
-    return;
-  }
-
-  for (const line of readFileSync(".env", "utf8").split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#") || !trimmed.includes("=")) {
-      continue;
-    }
-
-    const [key, ...valueParts] = trimmed.split("=");
-    if (process.env[key]) {
-      continue;
-    }
-
-    process.env[key] = valueParts
-      .join("=")
-      .trim()
-      .replace(/^['"]|['"]$/g, "");
-  }
+function getConfig(env = runtimeEnv) {
+  return {
+    openRouterUrl: env?.OPENROUTER_URL || DEFAULT_OPENROUTER_URL,
+    openRouterModel: env?.OPENROUTER_MODEL || DEFAULT_OPENROUTER_MODEL,
+    openRouterProviderSort: env?.OPENROUTER_PROVIDER_SORT || DEFAULT_OPENROUTER_PROVIDER_SORT,
+    openRouterApiKey: env?.OPENROUTER_API_KEY || "",
+    openRouterSiteUrl: env?.OPENROUTER_SITE_URL || "https://playrotations.com",
+    openRouterModelName: OPENROUTER_MODEL_NAME,
+  };
 }
+
+// Compat aliases used by inner helper functions
+const openRouterModelName = OPENROUTER_MODEL_NAME;
+const maxRememberedLevelFingerprints = MAX_REMEMBERED_FINGERPRINTS;
 
 const fallbackLevelConfigs = [
   {
@@ -1207,29 +1190,30 @@ ${JSON.stringify(solution ?? null)}`;
   }
 }
 
+
 async function generateJsonWithOpenRouter(
   prompt,
   temperature,
   signal,
   transformJson,
 ) {
-  if (!openRouterApiKey) {
+  const cfg = getConfig();
+  if (!cfg.openRouterApiKey) {
     throw new Error("OPENROUTER_API_KEY is not set");
   }
 
-  const response = await fetch(openRouterUrl, {
+  const response = await fetch(cfg.openRouterUrl, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${openRouterApiKey}`,
+      Authorization: `Bearer ${cfg.openRouterApiKey}`,
       "Content-Type": "application/json",
-      "HTTP-Referer":
-        process.env.OPENROUTER_SITE_URL ?? "http://localhost:5173",
+      "HTTP-Referer": cfg.openRouterSiteUrl,
       "X-Title": "Rotations",
     },
     body: JSON.stringify({
-      model: openRouterModel,
+      model: cfg.openRouterModel,
       provider: {
-        sort: openRouterProviderSort,
+        sort: cfg.openRouterProviderSort,
       },
       messages: [
         {
@@ -1246,7 +1230,7 @@ async function generateJsonWithOpenRouter(
   if (!response.ok) {
     const message = await response.text();
     throw new Error(
-      `${openRouterModel}: OpenRouter responded ${response.status}: ${message.slice(0, 200)}`,
+      `${cfg.openRouterModel}: OpenRouter responded ${response.status}: ${message.slice(0, 200)}`,
     );
   }
 
@@ -1254,15 +1238,15 @@ async function generateJsonWithOpenRouter(
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content !== "string" || !content.trim()) {
     throw new Error(
-      `${openRouterModel}: OpenRouter returned no message content`,
+      `${cfg.openRouterModel}: OpenRouter returned no message content`,
     );
   }
 
   const parsed = JSON.parse(content);
   return {
     json: transformJson ? transformJson(parsed) : parsed,
-    model: openRouterModel,
-    modelName: openRouterModelName,
+    model: cfg.openRouterModel,
+    modelName: cfg.openRouterModelName,
   };
 }
 
@@ -1293,7 +1277,6 @@ function getLevelBuffer(key, previousLevel, solution) {
     };
     levelBuffers.set(key, buffer);
   }
-
   return buffer;
 }
 
@@ -1307,7 +1290,6 @@ function startLevelGeneration(buffer) {
       ) {
         throw new Error("Generated level duplicated an already played or queued level");
       }
-
       buffer.ready.push(result);
       buffer.readyFingerprints.add(fingerprint);
       return result;
@@ -1318,7 +1300,6 @@ function startLevelGeneration(buffer) {
     })
     .finally(() => {
       buffer.pending.delete(job);
-      fillLevelBuffer(buffer);
     });
 
   buffer.pending.add(job);
@@ -1326,124 +1307,97 @@ function startLevelGeneration(buffer) {
   return job;
 }
 
-function fillLevelBuffer(buffer) {
-  while (buffer.ready.length + buffer.pending.size < levelBufferTargetSize) {
-    startLevelGeneration(buffer);
+function refillOne(buffer, ctx) {
+  if (!getConfig().openRouterApiKey) return;
+  if (buffer.ready.length + buffer.pending.size < LEVEL_BUFFER_TARGET_SIZE) {
+    const job = startLevelGeneration(buffer);
+    if (ctx && typeof ctx.waitUntil === "function") {
+      ctx.waitUntil(job.catch(() => undefined));
+    }
   }
 }
 
-async function getBufferedLevel(previousLevel, solution) {
+export function getHealth(env) {
+  runtimeEnv = env || {};
+  const cfg = getConfig(runtimeEnv);
+  const initialBuffer = levelBuffers.get("initial");
+  return {
+    ok: true,
+    provider: "openrouter",
+    model: cfg.openRouterModel,
+    modelName: cfg.openRouterModelName,
+    providerSort: cfg.openRouterProviderSort,
+    openRouterUrl: cfg.openRouterUrl,
+    configured: Boolean(cfg.openRouterApiKey),
+    levelBuffer: {
+      target: LEVEL_BUFFER_TARGET_SIZE,
+      ready: initialBuffer ? initialBuffer.ready.length : 0,
+      pending: initialBuffer ? initialBuffer.pending.size : 0,
+      served: servedLevelFingerprints.size,
+    },
+  };
+}
+
+export async function getNextLevel(previousLevel, solution, env, ctx) {
+  runtimeEnv = env || {};
+  const cfg = getConfig(runtimeEnv);
   const key = levelBufferKey(previousLevel, solution);
   const buffer = getLevelBuffer(key, previousLevel, solution);
 
-  if (buffer.ready.length > 0) {
-    const next = buffer.ready.shift();
+  try {
+    if (buffer.ready.length > 0) {
+      const next = buffer.ready.shift();
+      buffer.readyFingerprints.delete(levelFingerprint(next.level));
+      rememberServedLevel(next.level);
+      refillOne(buffer, ctx);
+      return {
+        level: next.level,
+        source: "openrouter",
+        model: next.model,
+        modelName: next.modelName,
+        buffered: true,
+      };
+    }
+
+    if (buffer.pending.size === 0) {
+      startLevelGeneration(buffer);
+    }
+
+    let completedLevel;
+    try {
+      completedLevel = await Promise.any([...buffer.pending]);
+    } catch {
+      const errors = buffer.errors.splice(0);
+      throw new Error(
+        errors
+          .map((e) => (e instanceof Error ? e.message : String(e)))
+          .join(" | ") || "All buffered level generations failed",
+      );
+    }
+
+    const next = buffer.ready.shift() ?? completedLevel;
+    if (!next) {
+      throw new Error("Buffered level generation completed without a level");
+    }
+
     buffer.readyFingerprints.delete(levelFingerprint(next.level));
     rememberServedLevel(next.level);
-    fillLevelBuffer(buffer);
-    return { ...next, buffered: true };
-  }
-
-  fillLevelBuffer(buffer);
-
-  let completedLevel;
-  try {
-    completedLevel = await Promise.any([...buffer.pending]);
-  } catch {
-    const errors = buffer.errors.splice(0);
-    throw new Error(
-      errors
-        .map((error) =>
-          error instanceof Error ? error.message : String(error),
-        )
-        .join(" | ") || "All buffered level generations failed",
-    );
-  }
-
-  const next = buffer.ready.shift() ?? completedLevel;
-  if (!next) {
-    throw new Error("Buffered level generation completed without a level");
-  }
-
-  buffer.readyFingerprints.delete(levelFingerprint(next.level));
-  rememberServedLevel(next.level);
-  fillLevelBuffer(buffer);
-  return { ...next, buffered: false };
-}
-
-app.get("/api/health", (_request, response) => {
-  const initialBuffer = levelBuffers.get("initial");
-  response.json({
-    ok: true,
-    provider: "openrouter",
-    model: openRouterModel,
-    modelName: openRouterModelName,
-    providerSort: openRouterProviderSort,
-    openRouterUrl,
-    configured: Boolean(openRouterApiKey),
-    levelBuffer: initialBuffer
-      ? {
-          target: levelBufferTargetSize,
-          ready: initialBuffer.ready.length,
-          pending: initialBuffer.pending.size,
-          served: servedLevelFingerprints.size,
-        }
-      : {
-          target: levelBufferTargetSize,
-          ready: 0,
-          pending: 0,
-          served: servedLevelFingerprints.size,
-        },
-  });
-});
-
-app.post("/api/levels", async (request, response) => {
-  const { previousLevel, solution } = request.body ?? {};
-
-  try {
-    const result = await getBufferedLevel(previousLevel, solution);
-    response.json({
-      level: result.level,
+    refillOne(buffer, ctx);
+    return {
+      level: next.level,
       source: "openrouter",
-      model: result.model,
-      modelName: result.modelName,
-      durationMs: result.buffered ? undefined : result.durationMs,
-      buffered: result.buffered,
-    });
+      model: next.model,
+      modelName: next.modelName,
+      durationMs: next.durationMs,
+      buffered: false,
+    };
   } catch (error) {
-    fillLevelBuffer(
-      getLevelBuffer(
-        levelBufferKey(previousLevel, solution),
-        previousLevel,
-        solution,
-      ),
-    );
-    response.json({
+    return {
       level: fallbackLevel(previousLevel),
       source: "fallback",
-      model: openRouterModel,
-      modelName: openRouterModelName,
-      warning:
-        error instanceof Error ? error.message : "OpenRouter unavailable",
-    });
+      model: cfg.openRouterModel,
+      modelName: cfg.openRouterModelName,
+      warning: error instanceof Error ? error.message : "OpenRouter unavailable",
+    };
   }
-});
-
-export function startLevelBuffer() {
-  if (levelBufferStarted) {
-    return;
-  }
-
-  levelBufferStarted = true;
-  const initialBuffer = getLevelBuffer("initial");
-  fillLevelBuffer(initialBuffer);
-}
-
-export default app;
-
-if (!process.env.VERCEL) {
-  app.listen(port, () => {
-    console.log(`Rotations API listening on http://localhost:${port}`);
-    startLevelBuffer();
-  });
 }
