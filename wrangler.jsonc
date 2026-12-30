@@ -12,7 +12,8 @@
     ]
   },
   "vars": {
-    "OPENROUTER_SITE_URL": "https://playrotations.com"
+    "OPENROUTER_SITE_URL": "https://playrotations.com",
+    "OPENROUTER_MODEL": "nvidia/nemotron-3.5-lightning:free"
   },
   "observability": {
     "enabled": true,

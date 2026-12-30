@@ -1,9 +1,9 @@
 // Pure level generation & validation engine for Cloudflare Workers
 
 const DEFAULT_OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
-const DEFAULT_OPENROUTER_MODEL = "nvidia/nemotron-3-nano-30b-a3b:free";
+const DEFAULT_OPENROUTER_MODEL = "nvidia/nemotron-3.5-lightning:free";
 const DEFAULT_OPENROUTER_PROVIDER_SORT = "throughput";
-const OPENROUTER_MODEL_NAME = "NVIDIA Nemotron 3 Nano";
+const OPENROUTER_MODEL_NAME = "NVIDIA Nemotron 3.5 Lightning";
 const LEVEL_BUFFER_TARGET_SIZE = 3;
 const MAX_REMEMBERED_FINGERPRINTS = 80;
 
